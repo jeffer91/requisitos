@@ -33,7 +33,7 @@ q.where.forEach(([field,operator,value])=>{
 if(operator==="=="){result=result.filter(item=>item.data[field]===value);}
 if(operator===">="){result=result.filter(item=>String(item.data[field]||"")>=String(value));}
 });
-result.sort((a,b)=>String(a.data.updatedAt).localeCompare(String(b.data.updatedAt))||a.id.localeCompare(b.id));
+result.sort((a,b)=>q.orderBy.length===1&&q.orderBy[0][0]==="__name__"?a.id.localeCompare(b.id):String(a.data.updatedAt).localeCompare(String(b.data.updatedAt))||a.id.localeCompare(b.id));
 if(q.startAfter){result=q.orderBy.length===1&&q.orderBy[0][0]==="__name__"?result.filter(item=>item.id>q.startAfter[0].id):result.filter(item=>String(item.data.updatedAt)>q.startAfter[0]||(String(item.data.updatedAt)===q.startAfter[0]&&item.id>q.startAfter[1]));}
 result=result.slice(0,q.limit||999);
 return Promise.resolve({docs:result.map(item=>({id:item.id,data:()=>({...item.data})}))});
@@ -93,6 +93,25 @@ check(firestore.queries.length===queryCount,"La segunda página local no debe vo
 check(budget.remaining===97,"Debe descontar únicamente la lectura real");
 check(firestore.writes.length===0,"La descarga no debe escribir en Firebase");
 firestoreIndexMissing=false;
+// Simular una colección superior a cinco páginas locales y tres lotes remotos.
+firestore.stored.Estudiante=Array.from({length:1524},(_,i)=>{
+  const id=String(1000000000+i);
+  return {id,data:{id,updatedAt:new Date(Date.UTC(2026,0,1)+((1524-i)*1000)).toISOString(),eliminado:i===0}};
+});
+const fullSession={},fullBudget={remaining:9000},seen=new Set();
+let fullCursor={},fullPage,remoteQueries=firestore.queries.length;
+do{
+  fullPage=await repo.list("estudiantes",{fullScan:true,includeDeleted:true,limit:150,cursor:fullCursor,readSession:fullSession,readBudget:fullBudget});
+  fullPage.documents.forEach(item=>seen.add(item.documentId));
+  fullCursor=fullPage.cursorAfter;
+}while(fullPage.hasMore);
+check(seen.size===1524,"La recuperación debe alcanzar los 1524 documentos incluyendo bajas");
+check(firestore.queries.length-remoteQueries===4,"1524 documentos requieren cuatro lotes remotos de hasta 500");
+check(fullBudget.remaining===9000-1524,"El presupuesto compartido debe reflejar documentos leídos");
+let exhausted=false;
+try{await repo.list("estudiantes",{fullScan:true,includeDeleted:true,readSession:{},readBudget:{remaining:100}});}
+catch(error){exhausted=/límite de lecturas/.test(error.message);}
+check(exhausted,"Al agotar el presupuesto debe fallar sin declarar éxito");
 const remote=firestore.stored.matriculas[0].data;
 let conflict=false;
 try{
