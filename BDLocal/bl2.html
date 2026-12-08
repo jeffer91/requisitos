@@ -273,6 +273,12 @@
               <p>Descarga todos los períodos, estudiantes, requisitos y notas desde Firebase a este equipo.</p>
               <button id="bl2-simple-recover" type="button" class="bl2-btn bl2-btn-primary">Recuperar toda la información</button>
               <p id="bl2-simple-recover-hint" role="status">La recuperación requiere conexión con Firebase.</p>
+              <hr>
+              <h3>Importar respaldo de Firebase</h3>
+              <p>Carga un archivo TXT o JSON exportado de Firebase directamente a la Base Local. No requiere conexión ni modifica Firebase.</p>
+              <button id="bl2-import-firebase-backup" type="button" class="bl2-btn bl2-btn-primary">Importar respaldo TXT / JSON</button>
+              <input id="bl2-import-firebase-file" type="file" accept=".txt,.json,application/json,text/plain" hidden>
+              <p id="bl2-import-firebase-hint" role="status" aria-live="polite">Selecciona el respaldo completo. Se validará antes de guardar.</p>
             </article>
             <div class="bdlc-card-grid bdlc-card-grid-kpis">
               <article class="bdlc-card bdlc-kpi-card">
