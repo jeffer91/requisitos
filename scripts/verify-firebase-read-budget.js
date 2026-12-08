@@ -33,7 +33,8 @@ check(!actions.includes("pullFirebaseToLocal(period"),"La descarga visible no us
 
 check(control.includes("PERIOD_READ_BUDGET=4500"),"La descarga de un período tiene un techo de 4 500 lecturas.");
 check(control.includes("ALL_PERIODS_READ_BUDGET=9000"),"La descarga global tiene un techo de 9 000 lecturas.");
-check(control.includes("ALL_PERIODS_MAX=3"),"La descarga global bloquea más de tres períodos.");
+check(!control.includes("ALL_PERIODS_MAX"),"La recuperación global no limita artificialmente el número de períodos.");
+check(control.includes("readBudget:budget")&&control.includes("readBudget:{remaining:PERIOD_READ_BUDGET}"),"Los límites de lectura se entregan al motor.");
 check(control.includes("limit:PERIOD_PAGE_SIZE")&&control.includes("maxPages:PERIOD_MAX_PAGES"),"Todas las descargas V2 aplican paginación limitada.");
 
 check(guard.includes("MIGRATION_READ_BUDGET=20000"),"La vista previa de migración tiene un techo de 20 000 lecturas.");
