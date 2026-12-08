@@ -11,7 +11,7 @@ Función:
 (function(window){
   "use strict";
 
-  var VERSION="1.2.0-complete-protected-recovery";
+  var VERSION="1.3.0-offline-backup-import";
   var ALL_ENTITIES=[
     "periodos","carreras","estudiantes","matriculas",
     "requisitos","notas","historial","importaciones"
@@ -370,6 +370,15 @@ Función:
         });
       }
 
+      // An offline snapshot can be older than the current local cache. Never
+      // replace newer local rows (including with a historical logical deletion).
+      if(options&&options.fromBackup===true&&base){
+        var localStamp=Date.parse(base._firebaseUpdatedAt||base.updatedAt||"");
+        var incomingStamp=Date.parse(data.updatedAt||"");
+        if(Number.isFinite(localStamp)&&Number.isFinite(incomingStamp)&&localStamp>incomingStamp){
+          return {ok:true,skippedNewer:true,written:0,removed:0};
+        }
+      }
       if(data.eliminado===true){
         return applyConverted(entity,item,{
           ok:true,records:[],stores:{}
@@ -715,6 +724,75 @@ Función:
     });
   }
 
+  // Native Firebase TXT/JSON export: physical collection names, arrays of documents.
+  // Preflight every record before writing anything. Do not modify remote cursors.
+  function inspectBackup(payload){
+    if(typeof payload==="string")payload=JSON.parse(payload.replace(/^\uFEFF/,"").trim());
+    if(!payload||typeof payload!=="object"||Array.isArray(payload))throw new Error("El respaldo debe ser un objeto JSON con colecciones de Firebase.");
+    var reverse=reverseMapper(),validator=window.RequisitosFirebaseValidator,schema=window.RequisitosFirebaseSchema;
+    if(!reverse||!validator||!schema)throw new Error("Los validadores de BDLocal no están disponibles.");
+    var byEntity=Object.create(null),counts={},total=0,deleted=0;
+    var physical=schema.collections||{};
+    Object.keys(payload).forEach(function(name){
+      var entity=ALL_ENTITIES.find(function(key){return physical[key]===name||key===name;});
+      if(!entity)throw new Error("Colección no soportada por este importador: "+name+". No se omitirá información.");
+      if(byEntity[entity])throw new Error("Colección duplicada: "+name+".");
+      if(!Array.isArray(payload[name]))throw new Error("La colección "+name+" debe contener una lista de documentos.");
+      var seen=Object.create(null);
+      byEntity[entity]=payload[name].map(function(data,index){
+        var label=name+" (fila "+(index+1)+")";
+        if(!data||typeof data!=="object"||Array.isArray(data))throw new Error("Documento inválido en "+label+".");
+        var id=text(data.firebaseDocumentId||data.id);
+        if(!id||seen[id]||(data.id&&data.firebaseDocumentId&&text(data.id)!==text(data.firebaseDocumentId)))throw new Error("ID ausente, repetido o inconsistente en "+label+".");
+        seen[id]=true;
+        if(!text(data.updatedAt)||!Number.isFinite(Date.parse(data.updatedAt)))throw new Error("Fecha updatedAt inválida en "+label+".");
+        var check=validator.validate(entity,data,{documentId:id});
+        if(!check.ok)throw new Error("Validación fallida en "+label+": "+check.errors.join(" "));
+        if(data.eliminado===true){deleted++;}
+        else if(!isEmptyRequirementsDocument(entity,data)){
+          var converted=reverse.toLocal(entity,data,{documentId:id});
+          if(!converted.ok)throw new Error("No se pudo convertir "+label+": "+(converted.errors||[]).join(" "));
+        }
+        total++;
+        return {documentId:id,data:clone(data)};
+      });
+      counts[name]=byEntity[entity].length;
+    });
+    if(!total)throw new Error("El archivo no contiene documentos para importar.");
+    return {byEntity:byEntity,counts:counts,total:total,deleted:deleted};
+  }
+  function previewBackup(payload){
+    var plan=inspectBackup(payload);
+    return {counts:plan.counts,total:plan.total,deleted:plan.deleted};
+  }
+  function importBackup(payload,options){
+    options=Object.assign({},options||{});
+    return withLock("import:backup",options,function(){
+      var plan=inspectBackup(payload),processed=0;
+      var summary={ok:true,operation:"import:backup",total:plan.total,counts:plan.counts,deleted:plan.deleted,downloaded:0,written:0,removed:0,conflicts:0,protectedPending:0,skippedNewer:0,rejected:0,externalReads:0,externalWrites:0};
+      var chain=Promise.resolve();
+      ALL_ENTITIES.forEach(function(entity){
+        (plan.byEntity[entity]||[]).forEach(function(item){
+          chain=chain.then(function(){
+            return processDocument(entity,item,{fromBackup:true,allowInvalid:false}).then(function(result){
+              if(result.rejected)throw new Error("Documento rechazado en "+entity+". La importación no se completó.");
+              summary.downloaded++;summary.written+=Number(result.written||0);summary.removed+=Number(result.removed||0);
+              if(result.conflict)summary.conflicts++;
+              if(result.protectedPending)summary.protectedPending++;
+              if(result.skippedNewer)summary.skippedNewer++;
+              processed++;
+              if(typeof options.onProgress==="function"&&(processed%25===0||processed===plan.total))options.onProgress(processed,plan.total,entity);
+            });
+          });
+        });
+      });
+      return chain.then(function(){
+        summary.complete=processed===plan.total&&summary.conflicts===0&&summary.protectedPending===0&&summary.skippedNewer===0;
+        summary.finishedAt=now();return summary;
+      });
+    });
+  }
+
   function pushPending(options){
     options=Object.assign({},options||{});
     return withLock("push:pending",options,function(){
@@ -766,6 +844,8 @@ Función:
     periodScoped:periodScoped,
     pullEntity:pullEntity,
     pullAll:pullAll,
+    previewBackup:previewBackup,
+    importBackup:importBackup,
     pushPending:pushPending,
     status:status,
     isRunning:function(){ return state.running; },
