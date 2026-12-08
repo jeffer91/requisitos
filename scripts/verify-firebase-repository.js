@@ -6,6 +6,7 @@ const ROOT=path.resolve(__dirname,"..");
 const errors=[];
 function load(relative,context){new vm.Script(fs.readFileSync(path.join(ROOT,relative),"utf8"),{filename:relative}).runInContext(context);}
 function check(condition,message){if(!condition){errors.push(message);}}
+let firestoreIndexMissing=false;
 function fakeFirestore(){
 const writes=[];const queries=[];
 const same="2026-07-23T12:00:00.000Z";
@@ -26,13 +27,14 @@ startAfter(updatedAt,documentId){q.startAfter=[updatedAt,documentId];return api;
 limit(value){q.limit=value;return api;},
 get(){
 queries.push(JSON.parse(JSON.stringify(q)));
+if(firestoreIndexMissing&&q.orderBy.some(([field])=>field==="updatedAt"))return Promise.reject(new Error("The query requires an index."));
 let result=rows(name).slice();
 q.where.forEach(([field,operator,value])=>{
 if(operator==="=="){result=result.filter(item=>item.data[field]===value);}
 if(operator===">="){result=result.filter(item=>String(item.data[field]||"")>=String(value));}
 });
 result.sort((a,b)=>String(a.data.updatedAt).localeCompare(String(b.data.updatedAt))||a.id.localeCompare(b.id));
-if(q.startAfter){result=result.filter(item=>String(item.data.updatedAt)>q.startAfter[0]||(String(item.data.updatedAt)===q.startAfter[0]&&item.id>q.startAfter[1]));}
+if(q.startAfter){result=q.orderBy.length===1&&q.orderBy[0][0]==="__name__"?result.filter(item=>item.id>q.startAfter[0].id):result.filter(item=>String(item.data.updatedAt)>q.startAfter[0]||(String(item.data.updatedAt)===q.startAfter[0]&&item.id>q.startAfter[1]));}
 result=result.slice(0,q.limit||999);
 return Promise.resolve({docs:result.map(item=>({id:item.id,data:()=>({...item.data})}))});
 },
@@ -80,6 +82,17 @@ const second=await repo.list("matriculas",{periodoId:"2026-04__2026-09",cursor:f
 check(second.total===1&&second.documents[0].documentId.endsWith("1000000003"),"La segunda página debe recuperar el empate restante");
 check(firestore.queries[0].where.some(item=>item[0]==="periodoId"&&item[1]==="=="),"La consulta debe filtrar por período");
 check(firestore.queries[1].startAfter&&firestore.queries[1].startAfter[1]===first.cursorAfter.documentId,"La segunda página debe usar startAfter compuesto");
+firestoreIndexMissing=true;
+const session={}, budget={remaining:100};
+const fallback=await repo.list("matriculas",{periodoId:"2026-04__2026-09",limit:2,includeDeleted:true,readSession:session,readBudget:budget});
+check(fallback.indexFree&&fallback.total===2&&fallback.hasMore,"Debe recuperar sin índice compuesto");
+const queryCount=firestore.queries.length;
+const fallbackNext=await repo.list("matriculas",{periodoId:"2026-04__2026-09",cursor:fallback.cursorAfter,limit:2,includeDeleted:true,readSession:session,readBudget:budget});
+check(fallbackNext.total===1&&!fallbackNext.hasMore,"Debe terminar la recuperación sin omitir el último documento");
+check(firestore.queries.length===queryCount,"La segunda página local no debe volver a leer Firebase");
+check(budget.remaining===97,"Debe descontar únicamente la lectura real");
+check(firestore.writes.length===0,"La descarga no debe escribir en Firebase");
+firestoreIndexMissing=false;
 const remote=firestore.stored.matriculas[0].data;
 let conflict=false;
 try{
