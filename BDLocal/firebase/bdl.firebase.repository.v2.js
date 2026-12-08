@@ -12,7 +12,7 @@ Función:
 (function(window){
   "use strict";
 
-  var VERSION="1.1.0-safe-cursor-conflicts";
+  var VERSION="1.2.0-index-free-recovery";
   var DEFAULT_LIMIT=250;
   var MAX_BATCH=400;
   var PERIOD_SCOPED={matriculas:true,requisitos:true,notas:true,notas_nucleos:true,notas_complexivo:true,notas_articulo:true,notas_trabajo:true};
@@ -65,16 +65,83 @@ Función:
     if(cursor.updatedAt&&cursor.documentId&&typeof query.startAfter==="function"){query=query.startAfter(cursor.updatedAt,cursor.documentId);}else if(cursor.updatedAt&&typeof query.where==="function"){query=query.where("updatedAt",">=",cursor.updatedAt);}
     if(typeof query.limit==="function"){query=query.limit(options.limit);}return query;
   }
+  // Full recovery reads the actual collection in document-ID order, without the
+  // periodoId + updatedAt composite index. A session is reused across local pages.
+  function readLimit(budget,desired){
+    if(!budget)return desired;
+    var remaining=Math.floor(Number(budget.remaining));
+    if(!(remaining>0))throw new Error("Se alcanzó el límite de lecturas de Firebase. Descarga incompleta; no se declara finalizada.");
+    return Math.min(desired,remaining);
+  }
+  function countRead(budget,count){
+    state.queryCount+=1;state.readDocuments+=count;
+    if(budget)budget.remaining-=Math.max(1,count);
+  }
+  function missingIndex(error){
+    return /requires an index|index is required|needs an index|create_composite/i.test(text(error&&error.message));
+  }
+  function scanRows(entity,options,session){
+    if(session.rows)return Promise.resolve(session.rows);
+    if(session.loading)return session.loading;
+    session.loading=ensureFirestore().then(function(firestore){
+      var rows=[],seen=Object.create(null),last=null;
+      function next(){
+        var size=readLimit(options.readBudget,500);
+        var query=firestore.collection(collectionName(entity));
+        var periodoId=text(options.periodoId);
+        if(periodScoped(entity)&&periodoId)query=query.where("periodoId","==",periodoId);
+        query=query.orderBy(documentIdField(),"asc").limit(size);
+        if(last)query=query.startAfter(last);
+        return query.get({source:"server"}).then(function(snapshot){
+          var all=snapshotRows(snapshot);
+          countRead(options.readBudget,all.length);
+          all.forEach(function(item){
+            if(!item.documentId||seen[item.documentId])throw new Error("Paginación Firebase inconsistente en "+collectionName(entity)+".");
+            if(!text(item.data.updatedAt))throw new Error("Documento sin updatedAt en "+collectionName(entity)+": "+item.documentId+". No se omite silenciosamente.");
+            seen[item.documentId]=true;rows.push(item);
+          });
+          if(all.length<size)return rows;
+          var docs=snapshot.docs||[];
+          var nextLast=docs[docs.length-1];
+          if(!nextLast||!nextLast.id||(last&&last.id===nextLast.id))throw new Error("La paginación por ID no avanzó en "+collectionName(entity)+".");
+          last=nextLast;return next();
+        });
+      }
+      return next();
+    }).then(function(rows){
+      session.rows=rows.sort(function(a,b){return compareTuple(tuple(a),tuple(b));});
+      return session.rows;
+    });
+    return session.loading;
+  }
+  function listScanned(entity,options,cursor,session){
+    session.scan=true;
+    return scanRows(entity,options,session).then(function(rows){
+      var remaining=rows.filter(function(item){return !cursor.updatedAt||compareTuple(tuple(item),cursor)>0;});
+      var all=remaining.slice(0,options.limit);
+      var documents=all.filter(function(item){return options.includeDeleted===true||item.data.eliminado!==true;});
+      var last=all.length?tuple(all[all.length-1]):cursor;
+      state.lastOperationAt=nowISO();state.lastError="";
+      return {ok:true,entity:entity,collection:collectionName(entity),incremental:!!cursor.updatedAt,periodoId:text(options.periodoId),cursorBefore:clone(cursor),cursorAfter:clone(last),total:documents.length,documents:documents,hasMore:remaining.length>all.length,readAt:nowISO(),version:VERSION,indexFree:true};
+    });
+  }
   function list(entity,options){
     options=Object.assign({},options||{});entity=text(entity).toLowerCase();options.limit=Math.max(1,Math.min(1000,Number(options.limit||DEFAULT_LIMIT)));
     var cursor=normalizeCursor(options);var includeDeleted=options.includeDeleted===true;
-    return ensureFirestore().then(function(firestore){var query=applyQuery(firestore.collection(collectionName(entity)),entity,options,cursor);if(!query||typeof query.get!=="function"){throw new Error("La consulta Firestore no admite get().");}return query.get();}).then(function(snapshot){
+    var session=options.readSession||{};
+    if(options.fullScan===true||session.scan===true){
+      return listScanned(entity,options,cursor,session).catch(function(error){state.lastError=error&&error.message?error.message:String(error);throw error;});
+    }
+    return Promise.resolve().then(function(){options.limit=readLimit(options.readBudget,options.limit);return ensureFirestore();}).then(function(firestore){var query=applyQuery(firestore.collection(collectionName(entity)),entity,options,cursor);if(!query||typeof query.get!=="function"){throw new Error("La consulta Firestore no admite get().");}return query.get({source:"server"});}).then(function(snapshot){
       state.queryCount+=1;state.lastOperationAt=nowISO();state.lastError="";
-      var all=snapshotRows(snapshot).sort(function(a,b){return compareTuple(tuple(a),tuple(b));});state.readDocuments+=all.length;
+      var all=snapshotRows(snapshot).sort(function(a,b){return compareTuple(tuple(a),tuple(b));});state.readDocuments+=all.length;if(options.readBudget)options.readBudget.remaining-=Math.max(1,all.length);
       var documents=all.filter(function(item){if(cursor.updatedAt&&compareTuple(tuple(item),cursor)<=0){return false;}return includeDeleted||item.data.eliminado!==true;});
       var last=documents.length?tuple(documents[documents.length-1]):cursor;
       return {ok:true,entity:entity,collection:collectionName(entity),incremental:!!cursor.updatedAt,periodoId:text(options.periodoId),cursorBefore:clone(cursor),cursorAfter:clone(last),total:documents.length,documents:documents,hasMore:all.length>=options.limit,readAt:nowISO(),version:VERSION};
-    }).catch(function(error){state.lastError=error&&error.message?error.message:String(error);throw error;});
+    }).catch(function(error){
+      if(options.readSession&&missingIndex(error))return listScanned(entity,options,cursor,session);
+      state.lastError=error&&error.message?error.message:String(error);throw error;
+    });
   }
   function getById(entity,id){entity=text(entity).toLowerCase();id=text(id);if(!id){return Promise.resolve(null);}return ensureFirestore().then(function(firestore){return firestore.collection(collectionName(entity)).doc(id).get();}).then(function(snapshot){state.queryCount+=1;state.lastOperationAt=nowISO();if(!snapshot||snapshot.exists===false){return null;}state.readDocuments+=1;var data=typeof snapshot.data==="function"?snapshot.data():snapshot.data||{};return {documentId:text(snapshot.id||id),data:clone(data)};});}
   function remoteMatchesExpected(remote,expected){expected=expected||{};remote=remote||null;if(expected.exists===false){return !remote;}if(!remote){return expected.exists!==true&&!text(expected.hash)&&!Number(expected.version)&&!text(expected.updatedAt);}if(text(expected.hash)&&text(remote.dataHash)!==text(expected.hash)){return false;}if(Number(expected.version)>0&&Number(remote.version||0)!==Number(expected.version)){return false;}if(text(expected.updatedAt)&&text(remote.updatedAt)!==text(expected.updatedAt)){return false;}return true;}
