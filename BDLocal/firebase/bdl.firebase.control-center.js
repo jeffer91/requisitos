@@ -11,12 +11,11 @@ Función:
 (function(window,document){
   "use strict";
 
-  var VERSION="1.1.0-bounded-manual-downloads";
+  var VERSION="1.2.0-full-recovery";
   var FLAG="__firebaseV2ControlCenterBound";
   var PERIOD_PAGE_SIZE=150;
-  var PERIOD_MAX_PAGES=5;
+  var PERIOD_MAX_PAGES=50;
   var PERIOD_READ_BUDGET=4500;
-  var ALL_PERIODS_MAX=3;
   var ALL_PERIODS_READ_BUDGET=9000;
   var running=false;
   var refreshTimer=null;
@@ -125,7 +124,7 @@ Función:
       full.id="bl2-btn-pull-firebase-full-period";
       full.className="bdlc-button subtle";
       full.type="button";
-      full.textContent="Releer período con límite";
+      full.textContent="Descargar período completo";
       actionsBox.appendChild(full);
     }
 
@@ -169,6 +168,8 @@ Función:
     function add(item){
       if(!item){return;}
       if(Array.isArray(item)){item.forEach(add);return;}
+      if(item.global){add(item.global);}
+      if(item.periods){add(item.periods);}
       if(item.results&&Array.isArray(item.results)){item.results.forEach(add);}
       totals.downloaded+=Number(item.downloaded||0);
       totals.written+=Number(item.written||0);
@@ -212,11 +213,11 @@ Función:
     if(running){return Promise.reject(new Error("Ya existe una operación Firebase en curso."));}
     var period=selectedPeriod();
     if(!period||!period.id){return Promise.reject(new Error("Seleccione un período."));}
-    var action=full?"releer de forma limitada":"descargar cambios de";
+    var action=full?"descargar completamente":"descargar cambios de";
     if(!window.confirm("Firebase V2\n\nSe va a "+action+" "+period.label+".\nPresupuesto máximo: "+PERIOD_READ_BUDGET+" lecturas.\nLos conflictos no se sobrescribirán.\n\n¿Continuar?")){
       return Promise.resolve({ok:true,cancelled:true});
     }
-    setBusy(true,full?"Releyendo período con límite...":"Descargando cambios con límite...");
+    setBusy(true,full?"Descargando período completo...":"Descargando cambios con límite...");
     progress(10,"Preparando "+period.label+"...");
     return waitReady().then(function(){
       progress(25,"Consultando datos V2 dentro del presupuesto...");
@@ -225,15 +226,21 @@ Función:
         periodoId:period.id,
         full:full===true,
         limit:PERIOD_PAGE_SIZE,
-        maxPages:PERIOD_MAX_PAGES
+        maxPages:PERIOD_MAX_PAGES,
+        readBudget:{remaining:PERIOD_READ_BUDGET}
       });
     }).then(function(result){
       if(!result||result.ok===false){throw new Error(text(result&&result.message)||"Firebase no completó la descarga.");}
       result.readBudget=PERIOD_READ_BUDGET;
       result.pageSize=PERIOD_PAGE_SIZE;
       result.maxPages=PERIOD_MAX_PAGES;
-      progress(100,"Firebase actualizado en BDLocal.");
-      return afterOperation(result,full?"Relectura limitada finalizada":"Descarga incremental finalizada");
+      if(result.hasMore===true){
+        progress(100,"Descarga parcial; hay más registros pendientes.");
+        return afterOperation(result,"Descarga parcial: ejecute Traer cambios V2 nuevamente");
+      }
+      var totals=totalsOf(result);
+      progress(100,"Lectura Firebase terminada.");
+      return afterOperation(result,totals.conflicts?"Descarga con conflictos locales pendientes":(full?"Descarga del período finalizada":"Descarga incremental finalizada"));
     }).finally(function(){setBusy(false,"Actualizando estado...");});
   }
 
@@ -250,16 +257,17 @@ Función:
 
   function runAllPeriods(){
     if(running){return Promise.reject(new Error("Ya existe una operación Firebase en curso."));}
-    if(!window.confirm("Firebase V2\n\nSe recuperará el catálogo remoto y, después, todos los períodos encontrados. Los cambios locales pendientes deben conservarse.\n\n¿Continuar?")){
+    if(!window.confirm("Firebase V2\n\nSe recuperarán el catálogo remoto, historial, importaciones y todos los períodos encontrados. No se escribirá en Firebase. Los cambios locales pendientes se conservan. Límite de seguridad: "+ALL_PERIODS_READ_BUDGET+" lecturas de documentos por operación.\n\n¿Continuar?")){
       return Promise.resolve({ok:true,cancelled:true});
     }
     setBusy(true,"Recuperando catálogo de Firebase...");
     progress(5,"Descargando catálogo remoto antes de seleccionar períodos...");
     var summary={ok:true,operation:"pull:all-periods",global:null,periods:[],startedAt:now(),readBudget:ALL_PERIODS_READ_BUDGET};
+    var budget={remaining:ALL_PERIODS_READ_BUDGET};
     return waitReady().then(function(){
-      return engine().pullAll({manual:true,entities:["periodos","carreras","estudiantes"],limit:PERIOD_PAGE_SIZE,maxPages:PERIOD_MAX_PAGES});
+      return engine().pullAll({manual:true,full:true,entities:["periodos","carreras","estudiantes","historial","importaciones"],limit:PERIOD_PAGE_SIZE,maxPages:PERIOD_MAX_PAGES,readBudget:budget});
     }).then(function(globalResult){
-      if(!globalResult||globalResult.ok===false){throw new Error(text(globalResult&&globalResult.message)||"No se pudo descargar el catálogo de Firebase.");}
+      if(!globalResult||globalResult.ok===false||globalResult.hasMore===true){throw new Error(text(globalResult&&globalResult.message)||"No se pudo descargar el catálogo de Firebase.");}
       summary.global=globalResult;
       return listPeriods();
     }).then(function(periods){
@@ -270,17 +278,14 @@ Función:
         seen[id]=true;return true;
       });
       if(!periods.length)throw new Error("Firebase no proporcionó períodos recuperables. No se declara completada la restauración.");
-      if(periods.length>ALL_PERIODS_MAX){
-        throw new Error("Se recuperaron "+periods.length+" períodos, superior al límite de "+ALL_PERIODS_MAX+". La restauración está incompleta; no se marcará como finalizada.");
-      }
       summary.periodsDetected=periods.length;
       var chain=Promise.resolve();
       periods.forEach(function(row,index){
         chain=chain.then(function(){
           var periodoId=text(row.id||row.periodoId);
           progress(10+Math.round(((index+1)/periods.length)*85),"Recuperando "+text(row.label||row.periodoLabel||periodoId)+"...");
-          return engine().pullAll({manual:true,periodoId:periodoId,entities:["matriculas","requisitos","notas"],limit:PERIOD_PAGE_SIZE,maxPages:PERIOD_MAX_PAGES}).then(function(result){
-            if(!result||result.ok===false)throw new Error("Falló el período "+periodoId+": "+text(result&&result.message));
+          return engine().pullAll({manual:true,full:true,periodoId:periodoId,entities:["matriculas","requisitos","notas"],limit:PERIOD_PAGE_SIZE,maxPages:PERIOD_MAX_PAGES,readBudget:budget}).then(function(result){
+            if(!result||result.ok===false||result.hasMore===true)throw new Error("Recuperación incompleta del período "+periodoId+": "+text(result&&result.message));
             summary.periods.push(result);
           });
         });
@@ -288,8 +293,11 @@ Función:
       return chain;
     }).then(function(){
       summary.finishedAt=now();
-      progress(100,"Recuperación de "+summary.periods.length+" períodos finalizada.");
-      return afterOperation(summary,"Descarga global finalizada");
+      var totals=totalsOf(summary);
+      summary.readsUsed=ALL_PERIODS_READ_BUDGET-budget.remaining;
+      summary.complete=totals.conflicts===0&&totals.rejected===0;
+      progress(100,"Lectura de "+summary.periods.length+" períodos terminada.");
+      return afterOperation(summary,summary.complete?"Descarga global finalizada":"Descarga global con conflictos locales pendientes");
     }).finally(function(){setBusy(false,"Actualizando estado...");});
   }
 
