@@ -11,7 +11,7 @@ Función:
 (function(window){
   "use strict";
 
-  var VERSION="1.1.1-strict-protected-reconciliation";
+  var VERSION="1.2.0-complete-protected-recovery";
   var ALL_ENTITIES=[
     "periodos","carreras","estudiantes","matriculas",
     "requisitos","notas","historial","importaciones"
@@ -460,7 +460,10 @@ Función:
     var queryOptions={
       cursor:cursor,
       includeDeleted:true,
-      limit:limit
+      limit:limit,
+      fullScan:options.full===true,
+      readSession:options.readSession,
+      readBudget:options.readBudget
     };
     if(periodScoped(entity)){
       queryOptions.periodoId=text(options.periodoId);
@@ -512,6 +515,7 @@ Función:
 
   function pullEntityInternal(entity,options){
     options=Object.assign({},options||{});
+    options.readSession={};
     entity=text(entity).toLowerCase();
 
     if(ALL_ENTITIES.indexOf(entity)<0){
@@ -559,7 +563,7 @@ Función:
             cursor.updatedAt!==previous.updatedAt||
             cursor.documentId!==previous.documentId;
 
-          if(result.hasMore&&page<maxPages&&advanced){
+          if(result.hasMore&&(options.full===true||page<maxPages)&&advanced){
             return next(page+1);
           }
           if(result.hasMore&&!advanced){
@@ -572,6 +576,8 @@ Función:
       }
 
       return next(1).then(function(last){
+        if(options.full===true&&last.hasMore)throw new Error("Recuperación incompleta de "+entity+".");
+        if(total.rejected>0)throw new Error("Se rechazaron "+total.rejected+" documentos de "+entity+". No se confirma el cursor para permitir reintentos.");
         var detail={
           ok:true,
           entity:entity,
@@ -586,7 +592,7 @@ Función:
           protectedPending:total.protectedPending,
           rejected:total.rejected,
           pages:pages.length,
-          hasMore:last.hasMore===true&&pages.length>=maxPages,
+          hasMore:last.hasMore===true,
           finishedAt:now()
         };
 
@@ -700,6 +706,7 @@ Función:
             return item&&item.ok!==false;
           }),
           operation:"pull:all",
+          hasMore:results.some(function(item){return item.hasMore===true;}),
           entities:selected,
           results:results,
           finishedAt:now()
