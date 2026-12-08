@@ -11,7 +11,7 @@ Función:
 (function(window,document){
   "use strict";
 
-  var VERSION="1.2.0-full-recovery";
+  var VERSION="1.3.0-offline-backup-import";
   var FLAG="__firebaseV2ControlCenterBound";
   var PERIOD_PAGE_SIZE=150;
   var PERIOD_MAX_PAGES=50;
@@ -156,7 +156,7 @@ Función:
 
   function setBusy(value,label){
     running=!!value;
-    ["bl2-btn-pull-firebase","bl2-btn-pull-firebase-all","bl2-btn-pull-firebase-full-period","bl2-btn-fetch-firebase-config","bl2-btn-push-firebase"].forEach(function(id){
+    ["bl2-btn-pull-firebase","bl2-btn-pull-firebase-all","bl2-btn-pull-firebase-full-period","bl2-btn-fetch-firebase-config","bl2-btn-push-firebase","bl2-simple-recover","bl2-import-firebase-backup","bl2-import-firebase-file"].forEach(function(id){
       var button=byId(id);if(button){button.disabled=running;}
     });
     var status=byId("bl2-firebase-status");
@@ -301,6 +301,74 @@ Función:
     }).finally(function(){setBusy(false,"Actualizando estado...");});
   }
 
+  function backupHint(message){
+    var node=byId("bl2-import-firebase-hint");if(node)node.textContent=message;
+  }
+  function runBackup(file){
+    if(running)return Promise.reject(new Error("Ya existe una operación Firebase en curso."));
+    if(!file)return Promise.resolve({ok:false,cancelled:true});
+    setBusy(true,"Validando respaldo local...");
+    backupHint("Leyendo "+text(file.name||"respaldo")+"...");
+    progress(5,"Validando el archivo TXT / JSON sin conexión remota...");
+    var payload;
+    return waitReady().then(function(){
+      if(typeof file.text==="function")return file.text();
+      return new Promise(function(resolve,reject){
+        var reader=new window.FileReader();reader.onload=function(){resolve(reader.result);};reader.onerror=function(){reject(new Error("No se pudo leer el archivo."));};reader.readAsText(file,"UTF-8");
+      });
+    }).then(function(source){
+      try{payload=JSON.parse(String(source).replace(/^\uFEFF/,"").trim());}
+      catch(error){throw new Error("El archivo seleccionado no es un JSON válido. Selecciona la exportación TXT/JSON de Firebase.");}
+      var preview=engine().previewBackup(payload);
+      var details=Object.keys(preview.counts).map(function(name){return name+": "+preview.counts[name];}).join("\n");
+      if(!window.confirm("IMPORTAR RESPALDO A BDLOCAL\n\n"+details+"\n\nTotal: "+preview.total+" documentos.\nBajas lógicas: "+preview.deleted+".\n\nNo se escribirá en Firebase ni se borrarán colecciones locales completas. Los cambios pendientes y registros locales más recientes se protegen.\n\n¿Importar?")){
+        backupHint("Importación cancelada. No se guardaron documentos.");return {ok:true,cancelled:true};
+      }
+      backupHint("Importando "+preview.total+" documentos...");
+      return engine().importBackup(payload,{manual:true,onProgress:function(done,total,entity){
+        backupHint("Importando "+entity+": "+done+" de "+total+" documentos.");
+        progress(10+Math.round(done/total*88),"Importación local: "+done+" de "+total+" documentos.");
+      }});
+    }).then(function(result){
+      if(result&&result.cancelled)return result;
+      if(!result||result.ok===false)throw new Error(text(result&&result.message)||"La importación no se completó.");
+      var message="Documentos procesados: "+result.downloaded+" / "+result.total+
+        "\nFilas locales guardadas: "+result.written+
+        "\nFilas locales retiradas por bajas: "+result.removed+
+        "\nConflictos: "+result.conflicts+
+        "\nProtegidos por cambios pendientes: "+result.protectedPending+
+        "\nProtegidos por fecha más reciente: "+result.skippedNewer+
+        "\nLecturas y escrituras en Firebase: 0.";
+      var label=result.complete?"Respaldo importado correctamente":"Respaldo procesado con registros locales protegidos";
+      backupHint(label+". "+message.replace(/\n/g," · "));
+      progress(100,label);
+      try{
+        window.dispatchEvent(new CustomEvent("bl2:external-pull-finished",{detail:{target:"firebase",source:"backup-file",summary:clone(result),at:now()}}));
+        window.dispatchEvent(new CustomEvent("bdlocal:connections-cache-updated",{detail:{target:"firebase",source:"backup-file",at:now()}}));
+      }catch(error){}
+      var refresh=window.BL2App&&typeof window.BL2App.refresh==="function"?window.BL2App.refresh({force:true,reason:"firebase-backup-import"}):Promise.resolve();
+      return Promise.resolve(refresh).catch(function(){}).then(function(){
+        window.alert(label+"\n\n"+message);return result;
+      });
+    }).catch(function(error){
+      backupHint("Importación no completada: "+text(error&&error.message)+". Si comenzó la escritura local, puedes repetir el archivo sin duplicar IDs.");
+      throw error;
+    }).finally(function(){
+      setBusy(false,"Actualizando estado...");
+      scheduleRefresh(150);
+    });
+  }
+  function bindBackup(){
+    var button=byId("bl2-import-firebase-backup"),input=byId("bl2-import-firebase-file");
+    if(!button||!input||button.__backupBound)return;
+    button.__backupBound=true;
+    button.addEventListener("click",function(){if(!running){input.value="";input.click();}});
+    input.addEventListener("change",function(){
+      var file=input.files&&input.files[0];if(!file)return;
+      runBackup(file).catch(function(error){window.alert(text(error&&error.message)||"No se pudo importar el respaldo.");});
+    });
+  }
+
   function renderConflicts(rows){
     var box=byId("bl2-firebase-conflicts-list");
     rows=Array.isArray(rows)?rows:[];
@@ -362,6 +430,7 @@ Función:
     if(window[FLAG]){scheduleRefresh(20);return window.RequisitosFirebaseControlCenter;}
     window[FLAG]=true;
     ensurePanel();
+    bindBackup();
     replaceControl("bl2-btn-pull-firebase",function(){return runPeriod(false);});
     replaceControl("bl2-btn-pull-firebase-all",runAllPeriods);
     replaceControl("bl2-btn-pull-firebase-full-period",function(){return runPeriod(true);});
@@ -383,6 +452,7 @@ Función:
     refreshStatus:refreshStatus,
     pullPeriod:function(options){return runPeriod(options&&options.full===true);},
     pullAllPeriods:runAllPeriods,
+    importBackup:runBackup,
     status:function(){return {version:VERSION,bound:!!window[FLAG],running:running,period:selectedPeriod(),manualOnly:true,automatic:false,budgets:{period:PERIOD_READ_BUDGET,allPeriods:ALL_PERIODS_READ_BUDGET}};}
   };
 
