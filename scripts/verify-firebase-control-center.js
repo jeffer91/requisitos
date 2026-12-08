@@ -115,7 +115,7 @@ const sandbox={
   RequisitosFirebaseRepository:{status(){return {readDocuments:6,queries:2,writes:1};}},
   BDLRepoConflictos:{list(){return Promise.resolve([]);}},
   BL2Core:{
-    getPeriods(){return Promise.resolve([{id:"2026-04__2026-09",label:"Abril a septiembre 2026"},{id:"2025-10__2026-03",label:"Octubre 2025 a marzo 2026"}]);},
+    getPeriods(){return Promise.resolve(Array.from({length:7},(_,i)=>({id:"periodo_"+i,label:"Periodo "+i})));},
     log(){return Promise.resolve(true);}
   },
   BL2App:{getSelectedPeriod(){return {id:"2026-04__2026-09",label:"Abril a septiembre 2026"};},refresh(){return Promise.resolve(true);}},
@@ -149,10 +149,12 @@ const context=vm.createContext(sandbox);
 
   calls.pull.length=0;
   await sandbox.RequisitosFirebaseControlCenter.pullAllPeriods();
-  check(calls.pull.length===3,"Traer todo debe ejecutar una descarga global y una por cada período");
-  check(JSON.stringify(calls.pull[0].entities)===JSON.stringify(["periodos","carreras","estudiantes"]),"Traer todo debe iniciar por datos globales");
+  check(calls.pull.length===8,"Traer todo debe ejecutar una descarga global y una por cada período");
+  check(JSON.stringify(calls.pull[0].entities)===JSON.stringify(["periodos","carreras","estudiantes","historial","importaciones"]),"Traer todo debe iniciar por datos globales");
   check(calls.pull.slice(1).every((item)=>JSON.stringify(item.entities)===JSON.stringify(["matriculas","requisitos","notas"])),"Traer todo debe descargar las entidades académicas por período");
 
+  check(calls.pull.every(item=>item.full===true),"Traer todo debe releer desde el inicio, sin cursores anteriores");
+  check(calls.pull.every(item=>item.readBudget===calls.pull[0].readBudget),"Debe compartir presupuesto entre todos los períodos");
   await sandbox.RequisitosFirebasePushControl.run();
   check(calls.push.length===1,"Subir debe ejecutar pushPending una vez");
   check(calls.push[0].manual===true,"Subir Firebase debe ser manual");
