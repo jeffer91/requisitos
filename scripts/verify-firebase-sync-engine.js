@@ -73,7 +73,7 @@ contains(centerFile,"limit:PERIOD_PAGE_SIZE","La descarga debe aplicar tamaño d
 contains(centerFile,"maxPages:PERIOD_MAX_PAGES","La descarga debe aplicar máximo de páginas");
 contains(centerFile,"PERIOD_READ_BUDGET=4500","La descarga del período debe declarar su presupuesto máximo");
 contains(centerFile,"ALL_PERIODS_READ_BUDGET=9000","La descarga global debe declarar su presupuesto máximo");
-contains(centerFile,'entities:["periodos","carreras","estudiantes"]',"Traer todo debe descargar primero la base global");
+contains(centerFile,'entities:["periodos","carreras","estudiantes","historial","importaciones"]',"Traer todo debe incluir catálogos, personas, historial e importaciones");
 contains(centerFile,'entities:["matriculas","requisitos","notas"]',"Traer todo debe descargar los datos académicos por período");
 contains(centerFile,"bl2-firebase-conflicts-list","El Centro debe mostrar conflictos abiertos");
 contains(centerFile,"Firebase oficial · BDLocal caché","La interfaz debe declarar la arquitectura real");
