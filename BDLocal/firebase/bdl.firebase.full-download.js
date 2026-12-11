@@ -151,6 +151,16 @@ Se usa desde Carga (botón "Bajar de Firebase") y desde el Centro de datos.
     });
   }
 
+  // Deja constancia de la conexión para el indicador del Centro de datos.
+  function markConnection(connected,error){
+    try{
+      var store=window.BDLocalConfigStore;
+      if(store&&typeof store.updateConnectionStatus==="function"){
+        store.updateConnectionStatus("firebase",{connected:!!connected,status:connected?"ok":"error",lastError:connected?"":text(error)});
+      }
+    }catch(ignore){}
+  }
+
   function readAll(onProgress){
     var collections=schema().collections||{};
     var payload={},counts={},errors={};
@@ -216,6 +226,7 @@ Se usa desde Carga (botón "Bajar de Firebase") y desde el Centro de datos.
       summary.read=read.counts;summary.readErrors=read.errors;
       var totalRead=Object.keys(read.counts).reduce(function(n,k){return n+read.counts[k];},0);
       var failed=Object.keys(read.errors);
+      markConnection(totalRead>0,failed.length?read.errors[failed[0]]:"");
       if(!totalRead){
         throw new Error(failed.length?"No se pudo leer Firebase: "+read.errors[failed[0]]:"Firebase no devolvió documentos.");
       }

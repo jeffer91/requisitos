@@ -478,18 +478,29 @@ Función:
       var counts=values[1]||{};
       var providers=Array.isArray(status.providers)?status.providers:[];
       var targets=["google","firebase","supabase"];
+      // Modo solo Firebase (bdl.ui.firebase-only.js): Sheets y Supabase no cuentan.
+      var onlyUi=window.BDLFirebaseOnlyUI;
+      var hiddenTargets=onlyUi&&Array.isArray(onlyUi.hidden)?onlyUi.hidden:[];
+      if(hiddenTargets.length){
+        targets=targets.filter(function(target){return hiddenTargets.indexOf(target)<0;});
+        providers=providers.filter(function(item){return hiddenTargets.indexOf(String(item&&(item.target||item.id)||"").toLowerCase())<0;});
+      }
       var pending=0;
       var errors=0;
       targets.forEach(function(target){var row=countDetail(counts,target);pending+=openCount(row);errors+=num(row.error)+num(row.blocked);});
 
-      setText("cde-external-providers",format(providers.length||3));
+      setText("cde-external-providers",format(providers.length||targets.length));
       setText("cde-external-pending",format(pending));
       setText("cde-external-errors",format(errors));
       setText("cde-external-running",status.engine&&status.engine.running||api&&typeof api.isRunning==="function"&&api.isRunning()?"En ejecución":"En espera");
       setText("cde-external-paused",status.paused||api&&typeof api.isPaused==="function"&&api.isPaused()?"Pausada":"Activa");
 
       var pill=id("centro-datos-external-pill");
-      if(pill){
+      if(pill&&hiddenTargets.length){
+        var fb=providers.find(function(item){return String(item&&(item.target||item.id)||"").toLowerCase()==="firebase";})||{};
+        pill.className="bl2-pill "+(errors?"bl2-pill-warn":fb.connected?"bl2-pill-ok":fb.configured?"bl2-pill-soft":"bl2-pill-bad");
+        pill.textContent=errors?"Firebase: "+errors+" por revisar":fb.connected?"Firebase conectado":fb.configured?"Firebase configurado":"Firebase sin configurar";
+      }else if(pill){
         pill.className="bl2-pill "+(errors?"bl2-pill-warn":status.ok===false?"bl2-pill-bad":"bl2-pill-ok");
         pill.textContent=errors?"Externas: "+errors+" por revisar":status.ok===false?"Externas no disponibles":"Externas listas";
       }
