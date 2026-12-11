@@ -39,7 +39,7 @@ Si aparece error, revisar la lista `missing` o la tabla de `checks` en consola.
 
 ## Pendiente antes de fusionar a main
 
-- Abrir `BDLocal/bdlocal.html`.
+- Abrir `BDLocal/bl2.html`.
 - Abrir `BDLocal/bdlocal.diagnostico.html`.
 - Probar carga con un archivo pequeño.
 - Probar sincronización Firebase con conexión activa.

@@ -15,7 +15,7 @@ Rama de trabajo: `refactor/bdlocal-carga`.
 Abrir:
 
 ```text
-BDLocal/bdlocal.html
+BDLocal/bl2.html
 ```
 
 En Netlify también quedan rutas limpias:
@@ -28,9 +28,9 @@ En Netlify también quedan rutas limpias:
 ## Rutas antiguas redirigidas
 
 ```text
-/BaseLocal/*      -> /BDLocal/bdlocal.html
-/BaseLocal2/*     -> /BDLocal/bdlocal.html
-/Gestion/Excel/*  -> /BDLocal/bdlocal.html
+/BaseLocal/*      -> /BDLocal/bl2.html
+/BaseLocal2/*     -> /BDLocal/bl2.html
+/Gestion/Excel/*  -> /BDLocal/bl2.html
 ```
 
 ## Orden funcional

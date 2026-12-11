@@ -36,8 +36,10 @@ ok(summary.missingDef===1,"Resumen debe contar solo una N-DEF realmente pendient
 ok(summary.supplement===2,"Resumen debe separar dos estudiantes en supletorio");
 
 const config=read("Maqueta/maq-config-service.js");
-ok(config.indexOf('moduloId:"defart"')<config.indexOf('moduloId:"stat_not"'),"Stat Not debe ir después de Defensas");
-ok(config.indexOf('moduloId:"stat_not"')<config.indexOf('moduloId:"ncomplex"'),"Stat Not debe ir antes de Ncomplex");
+// Menú actual: Defensas y Ncomplex se reemplazaron por el grupo Notas; Stat Not va después de Notas y antes de Actas.
+ok(config.includes('moduloId:"stat_not"'),"Stat Not debe estar en el menú");
+ok(config.indexOf('moduloId:"notas_descargas"')<config.indexOf('moduloId:"stat_not"'),"Stat Not debe ir después del grupo Notas");
+ok(config.indexOf('moduloId:"stat_not"')<config.indexOf('moduloId:"actas"'),"Stat Not debe ir antes de Actas");
 ok(!config.includes('moduloId:"titulacion"'),"InPVC ya no debe aparecer en el menú efectivo");
 const connector=read("BDLocal/conexiones/cone.statnot.js");
 ok(connector.includes("canWrite:false"),"ConStatNot debe ser solo lectura");

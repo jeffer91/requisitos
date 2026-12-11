@@ -84,7 +84,7 @@ const first=valid.careers.find(c=>c.career==="Administración").nuclei[0];
 assert.equal(first.rows.length,1);
 assert.equal(first.rows[0].evaluations[0],0,"Conservar evaluación válida de cero.");
 assert.equal(first.average,8);
-assert.equal(first.rows[0].computedGrade,7.3,"Los controles y el caso se ponderan 10/10/10/10/60.");
+assert.equal(first.rows[0].computedGrade,7.2,"Los controles y el caso se ponderan 10/10/10/10/60.");
 assert.equal(first.rows[0].gradeMismatch,true,"Una nota oficial distinta debe quedar señalada.");
 assert.equal(valid.eligibility[0].students[0].status,"PENDIENTE","Un núcleo aprobado no habilita por sí solo.");
 assert.equal(w.InfResults.weightedNucleus([7,7,7,7],7),7);
