@@ -101,6 +101,7 @@ Función:
       ["../firebase/bdl.firebase.migration.v2.js","RequisitosFirebaseMigration"],
       ["../firebase/bdl.firebase.migration.contract.js","RequisitosFirebaseMigrationContract"],
       ["../shared/bdl.periodo-global.js","RequisitosPeriodoGlobal"],
+      ["../firebase/bdl.firebase.full-download.js","RequisitosFirebaseFullDownload"],
       ["../firebase/bdl.firebase.control-center.js","RequisitosFirebaseControlCenter"],
       ["../firebase/bdl.firebase.push-control.js","RequisitosFirebasePushControl"],
       ["../firebase/bdl.firebase.migration-ui.js","RequisitosFirebaseMigrationUI"]

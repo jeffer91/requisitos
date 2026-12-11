@@ -8,6 +8,7 @@ Función o funciones:
 - Administrar divisiones y borrar información del período.
 - Analizar y subir a Firebase solo las diferencias propias de Carga.
 - Conectarse exclusivamente mediante ConCarga y el Centro de Operaciones Firebase.
+- Bajar de Firebase toda la información, o cargar el TXT de base-scan, en un solo clic.
 ========================================================= -->
 <html lang="es">
 <head>
@@ -47,10 +48,24 @@ Función o funciones:
   <script defer src="./carga.index.js"></script>
   <script defer src="./carga.firebase-sync.js"></script>
   <script defer src="./carga.period-global-bridge.js"></script>
+  <script defer src="../BDLocal/firebase/bdl.firebase.full-download.js"></script>
+  <script defer src="./carga.firebase-download.js"></script>
 </head>
 <body>
   <main class="carga-shell">
     <header class="carga-title"><h1>Carga de estudiantes</h1></header>
+
+    <section class="carga-card carga-download-card" aria-labelledby="tituloBajarFirebase">
+      <div class="carga-card-title"><h2 id="tituloBajarFirebase">Bajar de Firebase</h2><span class="carga-chip" id="cargaBajarEstado">Listo</span></div>
+      <p class="carga-firebase-intro">Descarga toda la información de Firebase (períodos, carreras, estudiantes, matrículas, requisitos y notas) y la reparte en el sistema. No modifica Firebase y conserva los cambios que aún no subiste.</p>
+      <div class="carga-actions">
+        <button type="button" class="carga-btn carga-btn-primary" id="cargaBtnBajarFirebase">Bajar de Firebase</button>
+        <button type="button" class="carga-btn" id="cargaBtnSubirRespaldo">Cargar TXT de base-scan</button>
+        <input id="cargaInputRespaldo" type="file" accept=".txt,.json,text/plain,application/json" hidden />
+      </div>
+      <progress id="cargaBajarProgreso" class="carga-download-progress" max="100" value="0" hidden></progress>
+      <div class="carga-firebase-message carga-download-message" id="cargaBajarMensaje" role="status" aria-live="polite"></div>
+    </section>
 
     <section class="carga-card" aria-labelledby="tituloCrearPeriodo">
       <div class="carga-card-title"><h2 id="tituloCrearPeriodo">Crear período</h2><span class="carga-chip" id="cargaPeriodosCount">0 períodos</span></div>

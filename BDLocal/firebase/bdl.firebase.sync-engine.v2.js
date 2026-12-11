@@ -11,7 +11,7 @@ Función:
 (function(window){
   "use strict";
 
-  var VERSION="1.3.0-offline-backup-import";
+  var VERSION="1.4.0-tolerant-import";
   var ALL_ENTITIES=[
     "periodos","carreras","estudiantes","matriculas",
     "requisitos","notas","historial","importaciones"
@@ -724,13 +724,109 @@ Función:
     });
   }
 
+  // ---------------------------------------------------------------
+  // Modo tolerante: usado por "Bajar de Firebase" y por el TXT de base-scan.
+  // Repara lo reparable (fechas, ID, booleanos, versión), salta solo los
+  // documentos que no se pueden convertir y los reporta, sin cancelar todo.
+  // ---------------------------------------------------------------
+  var FALLBACK_STAMP="2000-01-01T00:00:00.000Z";
+  var MAX_SKIPPED_DETAIL=300;
+  function validDate(value){return !!text(value)&&Number.isFinite(Date.parse(value));}
+  function coerceBool(value){
+    if(typeof value==="boolean")return value;
+    var t=text(value).toUpperCase();
+    return ["TRUE","SI","SÍ","1","ACTIVO","YES","S"].indexOf(t)>=0;
+  }
+  function collectionPayload(payload){
+    // Acepta {coleccion:[...]} (base-scan web) y el respaldo administrativo {colecciones:{...}}.
+    return payload&&payload.colecciones&&typeof payload.colecciones==="object"&&!Array.isArray(payload.colecciones)?payload.colecciones:payload;
+  }
+  function documentsOf(value){
+    if(Array.isArray(value))return value.map(function(item){
+      if(item&&typeof item==="object"&&item.data&&typeof item.data==="object"&&!Array.isArray(item.data)&&(item.path||item.exists!==undefined)){
+        return Object.assign({id:item.id},item.data);
+      }
+      return item;
+    });
+    if(value&&typeof value==="object")return Object.keys(value).map(function(key){
+      var row=value[key];return row&&typeof row==="object"&&!Array.isArray(row)?Object.assign({id:key},row):row;
+    });
+    return null;
+  }
+  function repairDocument(entity,data){
+    data=clone(data);var fixes=[];
+    var id=text(data.firebaseDocumentId||data.id);
+    if(id){if(text(data.id)!==id){data.id=id;}data.firebaseDocumentId=id;}
+    if(!validDate(data.updatedAt)){
+      var alt=[data.createdAt,data.fechaActualizacion,data.ultimaSincronizacion,data.fecha].find(validDate);
+      data.updatedAt=alt?text(alt):FALLBACK_STAMP;fixes.push("updatedAt");
+    }
+    if(data.createdAt!==undefined&&text(data.createdAt)&&!validDate(data.createdAt)){data.createdAt=data.updatedAt;fixes.push("createdAt");}
+    if((entity==="historial"||entity==="importaciones")&&!validDate(data.createdAt)){data.createdAt=data.updatedAt;fixes.push("createdAt");}
+    if(data.eliminado!==undefined&&typeof data.eliminado!=="boolean"){data.eliminado=coerceBool(data.eliminado);fixes.push("eliminado");}
+    if(data.eliminado===true&&!validDate(data.eliminadoEn)){data.eliminadoEn=data.updatedAt;fixes.push("eliminadoEn");}
+    if(data.version!==undefined){var v=Number(data.version);if(!Number.isInteger(v)||v<1){data.version=Math.max(1,Math.round(v)||1);fixes.push("version");}}
+    if((entity==="periodos"||entity==="carreras")&&data.activo!==undefined&&typeof data.activo!=="boolean"){data.activo=coerceBool(data.activo);fixes.push("activo");}
+    return {data:data,id:id,fixes:fixes};
+  }
+  function inspectTolerant(payload,reverse,validator,schema){
+    var physical=schema.collections||{};
+    var source=collectionPayload(payload);
+    var byEntity=Object.create(null),indexByEntity=Object.create(null),counts={},total=0,deleted=0,repaired=0,duplicates=0;
+    var skipped=[],skippedCount=0,ignored=[];
+    function skip(name,id,reason){skippedCount++;if(skipped.length<MAX_SKIPPED_DETAIL)skipped.push({coleccion:name,id:text(id),motivo:text(reason)});}
+    Object.keys(source||{}).forEach(function(name){
+      if(name.charAt(0)==="_"){ignored.push({coleccion:name,motivo:"Sección informativa del archivo; no contiene datos."});return;}
+      var entity=ALL_ENTITIES.find(function(key){return physical[key]===name||key===name||text(physical[key]).toLowerCase()===text(name).toLowerCase();});
+      if(!entity){ignored.push({coleccion:name,motivo:"Colección que BDLocal no guarda localmente."});return;}
+      var list=documentsOf(source[name]);
+      if(!list){ignored.push({coleccion:name,motivo:"Formato no reconocido."});return;}
+      if(!byEntity[entity]){byEntity[entity]=[];indexByEntity[entity]=Object.create(null);}
+      var target=byEntity[entity],index=indexByEntity[entity];
+      list.forEach(function(raw,position){
+        var label=name+" (fila "+(position+1)+")";
+        if(!raw||typeof raw!=="object"||Array.isArray(raw)){skip(name,"",label+": documento inválido.");return;}
+        var fixed=repairDocument(entity,raw);
+        var data=fixed.data,id=fixed.id;
+        if(!id){skip(name,"",label+": documento sin ID.");return;}
+        var check=validator.validate(entity,data,{documentId:id});
+        // El ID físico puede tener un formato antiguo; BDLocal arma su ID local por contenido.
+        var errors=(check.errors||[]).filter(function(message){return !/ID remoto no coincide/i.test(message);});
+        if(errors.length){skip(name,id,errors.join(" "));return;}
+        if(data.eliminado!==true&&!isEmptyRequirementsDocument(entity,data)){
+          var converted=reverse.toLocal(entity,data,{documentId:id,allowInvalid:true});
+          if(!converted.ok){skip(name,id,(converted.errors||[]).join(" ")||"No se pudo convertir.");return;}
+        }
+        if(fixed.fixes.length)repaired++;
+        var item={documentId:id,data:data};
+        if(index[id]!==undefined){
+          duplicates++;
+          var previous=target[index[id]];
+          if(text(previous.data.updatedAt)<=text(data.updatedAt)){
+            if(previous.data.eliminado===true)deleted--;
+            if(data.eliminado===true)deleted++;
+            target[index[id]]=item;
+          }
+          return;
+        }
+        index[id]=target.length;target.push(item);total++;
+        if(data.eliminado===true)deleted++;
+      });
+      counts[name]=(counts[name]||0)+list.length;
+    });
+    if(!total)throw new Error(skippedCount?"Ningún documento se pudo usar. Primer problema: "+(skipped[0]&&skipped[0].motivo):"El archivo no contiene colecciones de Requisitos para importar.");
+    return {byEntity:byEntity,counts:counts,total:total,deleted:deleted,repaired:repaired,duplicates:duplicates,skipped:skipped,skippedCount:skippedCount,ignored:ignored,tolerant:true};
+  }
+
   // Native Firebase TXT/JSON export: physical collection names, arrays of documents.
   // Preflight every record before writing anything. Do not modify remote cursors.
-  function inspectBackup(payload){
+  function inspectBackup(payload,options){
+    options=options||{};
     if(typeof payload==="string")payload=JSON.parse(payload.replace(/^\uFEFF/,"").trim());
     if(!payload||typeof payload!=="object"||Array.isArray(payload))throw new Error("El respaldo debe ser un objeto JSON con colecciones de Firebase.");
     var reverse=reverseMapper(),validator=window.RequisitosFirebaseValidator,schema=window.RequisitosFirebaseSchema;
     if(!reverse||!validator||!schema)throw new Error("Los validadores de BDLocal no están disponibles.");
+    if(options.tolerant===true)return inspectTolerant(payload,reverse,validator,schema);
     var byEntity=Object.create(null),counts={},total=0,deleted=0;
     var physical=schema.collections||{};
     Object.keys(payload).forEach(function(name){
@@ -761,21 +857,33 @@ Función:
     if(!total)throw new Error("El archivo no contiene documentos para importar.");
     return {byEntity:byEntity,counts:counts,total:total,deleted:deleted};
   }
-  function previewBackup(payload){
-    var plan=inspectBackup(payload);
-    return {counts:plan.counts,total:plan.total,deleted:plan.deleted};
+  function previewBackup(payload,options){
+    var plan=inspectBackup(payload,options);
+    return {counts:plan.counts,total:plan.total,deleted:plan.deleted,repaired:plan.repaired||0,duplicates:plan.duplicates||0,skippedCount:plan.skippedCount||0,skipped:plan.skipped||[],ignored:plan.ignored||[]};
   }
   function importBackup(payload,options){
     options=Object.assign({},options||{});
+    var tolerant=options.tolerant===true;
     return withLock("import:backup",options,function(){
-      var plan=inspectBackup(payload),processed=0;
-      var summary={ok:true,operation:"import:backup",total:plan.total,counts:plan.counts,deleted:plan.deleted,downloaded:0,written:0,removed:0,conflicts:0,protectedPending:0,skippedNewer:0,rejected:0,externalReads:0,externalWrites:0};
+      var plan=inspectBackup(payload,{tolerant:tolerant}),processed=0;
+      var summary={ok:true,operation:"import:backup",tolerant:tolerant,total:plan.total,counts:plan.counts,deleted:plan.deleted,downloaded:0,written:0,removed:0,conflicts:0,protectedPending:0,skippedNewer:0,rejected:0,externalReads:0,externalWrites:0,
+        repaired:plan.repaired||0,duplicates:plan.duplicates||0,skippedCount:plan.skippedCount||0,skipped:(plan.skipped||[]).slice(),ignored:plan.ignored||[]};
       var chain=Promise.resolve();
       ALL_ENTITIES.forEach(function(entity){
         (plan.byEntity[entity]||[]).forEach(function(item){
           chain=chain.then(function(){
-            return processDocument(entity,item,{fromBackup:true,allowInvalid:false}).then(function(result){
-              if(result.rejected)throw new Error("Documento rechazado en "+entity+". La importación no se completó.");
+            return processDocument(entity,item,{fromBackup:true,allowInvalid:tolerant}).catch(function(error){
+              if(!tolerant)throw error;
+              return {ok:false,rejected:true,errors:[error&&error.message?error.message:String(error)]};
+            }).then(function(result){
+              if(result.rejected){
+                if(!tolerant)throw new Error("Documento rechazado en "+entity+". La importación no se completó.");
+                summary.rejected++;summary.skippedCount++;
+                if(summary.skipped.length<MAX_SKIPPED_DETAIL)summary.skipped.push({coleccion:entity,id:item.documentId,motivo:(result.errors||[]).join(" ")||"No se pudo guardar."});
+                processed++;
+                if(typeof options.onProgress==="function"&&(processed%25===0||processed===plan.total))options.onProgress(processed,plan.total,entity);
+                return;
+              }
               summary.downloaded++;summary.written+=Number(result.written||0);summary.removed+=Number(result.removed||0);
               if(result.conflict)summary.conflicts++;
               if(result.protectedPending)summary.protectedPending++;
@@ -787,7 +895,7 @@ Función:
         });
       });
       return chain.then(function(){
-        summary.complete=processed===plan.total&&summary.conflicts===0&&summary.protectedPending===0&&summary.skippedNewer===0;
+        summary.complete=processed===plan.total&&summary.conflicts===0&&summary.protectedPending===0&&summary.skippedNewer===0&&summary.rejected===0;
         summary.finishedAt=now();return summary;
       });
     });

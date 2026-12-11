@@ -11,7 +11,7 @@ Función:
 (function(window,document){
   "use strict";
 
-  var VERSION="1.3.0-offline-backup-import";
+  var VERSION="1.4.0-full-download";
   var FLAG="__firebaseV2ControlCenterBound";
   var PERIOD_PAGE_SIZE=150;
   var PERIOD_MAX_PAGES=50;
@@ -255,7 +255,33 @@ Función:
     return Promise.resolve([]);
   }
 
+  // "Recuperar toda la información": descarga completa y tolerante (igual que base-scan).
+  function fullDownload(){return window.RequisitosFirebaseFullDownload&&typeof window.RequisitosFirebaseFullDownload.downloadAll==="function"?window.RequisitosFirebaseFullDownload:null;}
+  function runFullDownload(api){
+    if(running){return Promise.reject(new Error("Ya existe una operación Firebase en curso."));}
+    var hint=byId("bl2-simple-recover-hint");
+    setBusy(true,"Bajando toda la información de Firebase...");
+    return api.downloadAll({onProgress:function(info){if(hint&&info&&info.message){hint.textContent=info.message;}}}).then(function(summary){
+      var message=typeof api.describe==="function"?api.describe(summary):"";
+      if(hint){hint.textContent="Descarga terminada. "+message.replace(/\n/g," · ");}
+      log("Descarga completa de Firebase terminada. "+message.replace(/\n/g," "),summary&&summary.partial?"warn":"ok");
+      return refreshStatus().catch(function(){}).then(function(){
+        window.alert("Información de Firebase cargada en el sistema\n\n"+message);
+        return summary;
+      });
+    }).catch(function(error){
+      if(hint){hint.textContent="No se completó: "+text(error&&error.message||error)+". No se modificó Firebase; puedes reintentar.";}
+      throw error;
+    }).finally(function(){setBusy(false,"Actualizando estado...");});
+  }
   function runAllPeriods(){
+    var api=fullDownload();
+    if(api){return runFullDownload(api);}
+    return runAllPeriodsLimited();
+  }
+
+  // Modo anterior con presupuesto de lecturas; solo se usa si el módulo completo no cargó.
+  function runAllPeriodsLimited(){
     if(running){return Promise.reject(new Error("Ya existe una operación Firebase en curso."));}
     if(!window.confirm("Firebase V2\n\nSe recuperarán el catálogo remoto, historial, importaciones y todos los períodos encontrados. No se escribirá en Firebase. Los cambios locales pendientes se conservan. Límite de seguridad: "+ALL_PERIODS_READ_BUDGET+" lecturas de documentos por operación.\n\n¿Continuar?")){
       return Promise.resolve({ok:true,cancelled:true});
@@ -319,13 +345,15 @@ Función:
     }).then(function(source){
       try{payload=JSON.parse(String(source).replace(/^\uFEFF/,"").trim());}
       catch(error){throw new Error("El archivo seleccionado no es un JSON válido. Selecciona la exportación TXT/JSON de Firebase.");}
-      var preview=engine().previewBackup(payload);
+      var preview=engine().previewBackup(payload,{tolerant:true});
       var details=Object.keys(preview.counts).map(function(name){return name+": "+preview.counts[name];}).join("\n");
-      if(!window.confirm("IMPORTAR RESPALDO A BDLOCAL\n\n"+details+"\n\nTotal: "+preview.total+" documentos.\nBajas lógicas: "+preview.deleted+".\n\nNo se escribirá en Firebase ni se borrarán colecciones locales completas. Los cambios pendientes y registros locales más recientes se protegen.\n\n¿Importar?")){
+      var notes=(preview.repaired?"\nSe repararán automáticamente "+preview.repaired+" documentos (fechas o ID antiguos).":"")+
+        (preview.skippedCount?"\nSe omitirán "+preview.skippedCount+" documentos incompletos (se informarán al final).":"");
+      if(!window.confirm("IMPORTAR RESPALDO A BDLOCAL\n\n"+details+"\n\nTotal útil: "+preview.total+" documentos.\nBajas lógicas: "+preview.deleted+"."+notes+"\n\nNo se escribirá en Firebase ni se borrarán colecciones locales completas. Los cambios pendientes y registros locales más recientes se protegen.\n\n¿Importar?")){
         backupHint("Importación cancelada. No se guardaron documentos.");return {ok:true,cancelled:true};
       }
       backupHint("Importando "+preview.total+" documentos...");
-      return engine().importBackup(payload,{manual:true,onProgress:function(done,total,entity){
+      return engine().importBackup(payload,{manual:true,tolerant:true,onProgress:function(done,total,entity){
         backupHint("Importando "+entity+": "+done+" de "+total+" documentos.");
         progress(10+Math.round(done/total*88),"Importación local: "+done+" de "+total+" documentos.");
       }});
@@ -338,6 +366,8 @@ Función:
         "\nConflictos: "+result.conflicts+
         "\nProtegidos por cambios pendientes: "+result.protectedPending+
         "\nProtegidos por fecha más reciente: "+result.skippedNewer+
+        "\nReparados automáticamente: "+Number(result.repaired||0)+
+        "\nOmitidos por datos incompletos: "+Number(result.skippedCount||0)+(result.skipped&&result.skipped[0]?" (ej.: "+result.skipped[0].coleccion+" "+result.skipped[0].id+" — "+result.skipped[0].motivo+")":"")+
         "\nLecturas y escrituras en Firebase: 0.";
       var label=result.complete?"Respaldo importado correctamente":"Respaldo procesado con registros locales protegidos";
       backupHint(label+". "+message.replace(/\n/g," · "));
@@ -347,6 +377,8 @@ Función:
         window.dispatchEvent(new CustomEvent("bdlocal:connections-cache-updated",{detail:{target:"firebase",source:"backup-file",at:now()}}));
       }catch(error){}
       var refresh=window.BL2App&&typeof window.BL2App.refresh==="function"?window.BL2App.refresh({force:true,reason:"firebase-backup-import"}):Promise.resolve();
+      var hub=window.BDLocalConexiones;
+      if(hub&&typeof hub.refreshCache==="function"){refresh=Promise.resolve(refresh).catch(function(){}).then(function(){return hub.refreshCache({full:true,force:true,mode:"full",source:"firebase-backup-import",cooldown:0});});}
       return Promise.resolve(refresh).catch(function(){}).then(function(){
         window.alert(label+"\n\n"+message);return result;
       });
