@@ -132,6 +132,14 @@ function makeSandbox(remote,counter,calls){
   const person=table("personas").get(c3);
   assert.match(JSON.stringify(person),/NOMBRE CORREGIDO/,"Sin fecha en Firebase, gana Firebase");
 
+  // En vivo gana Firebase aunque la copia local tenga fecha más nueva (sin cambios pendientes)
+  const c4=ced(4);
+  table("personas").get(c4)._firebaseUpdatedAt="2027-01-01T00:00:00.000Z";
+  remote.Estudiante.find(r=>r.id===c4).data.nombres="DESDE FIREBASE";
+  const live=await api.downloadAll({});
+  assert.match(JSON.stringify(table("personas").get(c4)),/DESDE FIREBASE/,"En la descarga en vivo gana Firebase");
+  assert.equal(live.import.skippedNewer,0);
+
   // 2) TXT de base-scan (BOM, _errores, Timestamp ya convertido, objeto con id)
   const counter2={queries:0,reads:0},calls2={events:[],refresh:[],reqList:[]};
   const fresh=makeSandbox(buildRemote(),counter2,calls2);
@@ -151,6 +159,11 @@ function makeSandbox(remote,counter,calls){
   assert.equal(fresh.table("requisitos_estudiante").size,1);
   assert.ok(fromFile.import.ignored.some(x=>x.coleccion==="_errores"),"_errores se ignora sin fallar");
   assert.equal(calls2.refresh.length,1);
+
+  // Un TXT antiguo NO pisa una copia local más nueva
+  fresh.table("personas").get(ced(8))._firebaseUpdatedAt="2027-01-01T00:00:00.000Z";
+  const oldFile=await fresh.sandbox.RequisitosFirebaseFullDownload.importFile(file,{});
+  assert.equal(oldFile.import.skippedNewer,1,"El TXT antiguo respeta la copia local más nueva");
 
   // 3) Un archivo que no es JSON da un mensaje claro
   await assert.rejects(fresh.sandbox.RequisitosFirebaseFullDownload.importFile({name:"x.txt",text:()=>Promise.resolve("hola")},{}),/formato de respaldo/);

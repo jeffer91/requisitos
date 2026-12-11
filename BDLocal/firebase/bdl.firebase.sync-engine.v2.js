@@ -425,7 +425,7 @@ Función:
 
       // An offline snapshot can be older than the current local cache. Never
       // replace newer local rows (including with a historical logical deletion).
-      if(options&&options.fromBackup===true&&base&&item.assumedStamp!==true){
+      if(options&&options.fromBackup===true&&options.preferRemote!==true&&base&&item.assumedStamp!==true){
         var localStamp=Date.parse(base._firebaseUpdatedAt||base.updatedAt||"");
         var incomingStamp=Date.parse(data.updatedAt||"");
         if(Number.isFinite(localStamp)&&Number.isFinite(incomingStamp)&&localStamp>incomingStamp){
@@ -925,7 +925,7 @@ Función:
       ALL_ENTITIES.forEach(function(entity){
         (plan.byEntity[entity]||[]).forEach(function(item){
           chain=chain.then(function(){
-            return processDocument(entity,item,{fromBackup:true,allowInvalid:tolerant}).catch(function(error){
+            return processDocument(entity,item,{fromBackup:true,allowInvalid:tolerant,preferRemote:options.preferRemote===true}).catch(function(error){
               if(!tolerant)throw error;
               return {ok:false,rejected:true,errors:[error&&error.message?error.message:String(error)]};
             }).then(function(result){

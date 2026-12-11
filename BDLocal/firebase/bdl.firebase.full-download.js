@@ -193,7 +193,7 @@ Se usa desde Carga (botón "Bajar de Firebase") y desde el Centro de datos.
   function importPayload(payload,options){
     options=options||{};
     var onProgress=options.onProgress,from=Number(options.from||50),span=Number(options.span||45);
-    return engine().importBackup(payload,{manual:true,tolerant:true,onProgress:function(done,total,entity){
+    return engine().importBackup(payload,{manual:true,tolerant:true,preferRemote:options.preferRemote===true,onProgress:function(done,total,entity){
       report(onProgress,from+Math.round(done/Math.max(1,total)*span),"Guardando en el sistema: "+done+" de "+total+" ("+entity+")",{phase:"import",done:done,total:total});
     }}).then(function(result){
       if(!result||result.ok===false)throw new Error(text(result&&result.message)||"No se pudo guardar la información en BDLocal.");
@@ -221,7 +221,8 @@ Se usa desde Carga (botón "Bajar de Firebase") y desde el Centro de datos.
       }
       summary.partial=failed.length>0;
       report(onProgress,50,"Leídos "+totalRead+" documentos. Guardando en el sistema...",{phase:"import"});
-      return importPayload(read.payload,{onProgress:onProgress,from:50,span:45});
+      // Descarga en vivo: Firebase es la fuente oficial; los cambios pendientes siguen protegidos.
+      return importPayload(read.payload,{onProgress:onProgress,from:50,span:45,preferRemote:true});
     }).then(function(result){
       summary.import=result;
       report(onProgress,96,"Actualizando pantallas...",{phase:"refresh"});

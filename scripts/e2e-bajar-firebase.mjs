@@ -40,7 +40,9 @@ try{
   L.push(`- Repetir no duplica: **${same?"sí":"NO"}**`);
   L.push(`- Errores de JavaScript en la página: ${pageErrors.length?pageErrors.slice(0,5).join(" | "):"ninguno"}`);
   const personas=counts.find(([n])=>n==="personas")[1];
-  ok=first.state.startsWith("Terminado")&&second.state.startsWith("Terminado")&&personas>0&&cache.estudiantes>0&&same&&!pageErrors.length;
+  const ignoredRemote=/más actualizados/.test(first.message);
+  L.push(`- Firebase gana en la descarga en vivo: **${ignoredRemote?"NO":"sí"}**`);
+  ok=!ignoredRemote&&first.state.startsWith("Terminado")&&second.state.startsWith("Terminado")&&personas>0&&cache.estudiantes>0&&same&&!pageErrors.length;
 }catch(error){L.push("**Fallo de la prueba:** "+scrub(error.message));}
 await browser.close();
 const md=L.join("\n");
