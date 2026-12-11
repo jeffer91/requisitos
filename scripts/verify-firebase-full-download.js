@@ -67,7 +67,7 @@ function makeSandbox(remote,counter,calls){
     BDLRepoCambios:{pending(){return Promise.resolve([]);}},
     BDLRepoConflictos:{save(row){return Promise.resolve(row);}},
     BDLRepoSyncEstado:{},
-    BDLRepositories:{get(name){if(name==="requisitos")return {list(o){return Promise.resolve([...table("requisitos_estudiante").values()].filter(r=>r.cedula===o.cedula&&r.periodoId===o.periodoId));}};}},
+    BDLRepositories:{get(name){if(name==="requisitos")return {list(o){calls.reqList.push(o);return Promise.resolve([...table("requisitos_estudiante").values()].filter(r=>(!o.cedula||r.cedula===o.cedula)&&(!o.periodoId||r.periodoId===o.periodoId)));}};}},
     BL2DB:{get(name,id){return Promise.resolve(table(name).get(id)||null);},bulkPut(name,rows){rows.forEach(r=>table(name).set(r.id||r.idEstudiantePeriodo||r.cedula,r));return Promise.resolve(rows);},remove(name,id){return Promise.resolve(table(name).delete(id));}},
     ConCarga:{manualRefresh(o){calls.refresh.push(o);return Promise.resolve({});}}
   };
@@ -82,7 +82,7 @@ function makeSandbox(remote,counter,calls){
 
 (async()=>{
   // 1) Bajar de Firebase
-  const counter={queries:0,reads:0},calls={events:[],refresh:[]},progress=[];
+  const counter={queries:0,reads:0},calls={events:[],refresh:[],reqList:[]},progress=[];
   const remote=buildRemote();
   const {sandbox,table}=makeSandbox(remote,counter,calls);
   const api=sandbox.RequisitosFirebaseFullDownload;
@@ -107,13 +107,33 @@ function makeSandbox(remote,counter,calls){
   assert.equal(progress[progress.length-1],100);
   assert.ok(api.describe(summary).includes("Omitidos por datos incompletos: 1"));
 
+  // Rendimiento: la tabla de requisitos se lee una sola vez por importación, no por documento
+  assert.equal(calls.reqList.length,1,"Requisitos debe precargarse una vez (se leyó "+calls.reqList.length+" veces)");
+
   // Repetir no duplica
   const again=await api.downloadAll({});
   assert.equal(table("personas").size,STUDENTS,"Repetir la descarga no duplica");
   assert.equal(again.import.rejected,0);
 
+  // Reimportar con un requisito menos lo elimina localmente (reemplazo completo del documento)
+  remote.requisitos[0].data.valores={Academico:"CUMPLE",Ingles:"CUMPLE"};
+  await api.downloadAll({});
+  assert.equal(table("requisitos_estudiante").size,2,"Se agregan los requisitos nuevos del documento");
+  remote.requisitos[0].data.valores={Ingles:"CUMPLE"};
+  remote.requisitos[0].data.updatedAt="2026-10-01T10:00:00.000Z";
+  await api.downloadAll({});
+  assert.equal(table("requisitos_estudiante").size,1,"El requisito retirado en Firebase se elimina localmente");
+
+  // Un documento sin fecha en Firebase actualiza la copia local aunque esta tenga fecha
+  const c3=ced(3);
+  table("personas").get(c3)._firebaseUpdatedAt="2026-11-30T00:00:00.000Z";
+  remote.Estudiante.find(r=>r.id===c3).data.nombres="NOMBRE CORREGIDO";
+  await api.downloadAll({});
+  const person=table("personas").get(c3);
+  assert.match(JSON.stringify(person),/NOMBRE CORREGIDO/,"Sin fecha en Firebase, gana Firebase");
+
   // 2) TXT de base-scan (BOM, _errores, Timestamp ya convertido, objeto con id)
-  const counter2={queries:0,reads:0},calls2={events:[],refresh:[]};
+  const counter2={queries:0,reads:0},calls2={events:[],refresh:[],reqList:[]};
   const fresh=makeSandbox(buildRemote(),counter2,calls2);
   const txt={
     Estudiante:[{id:ced(7),cedula:ced(7),nombres:"DEL TXT"},{id:ced(8),cedula:ced(8),nombres:"OTRO",updatedAt:stamp}],

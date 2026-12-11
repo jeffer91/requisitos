@@ -102,7 +102,39 @@ Función:
     };
   }
 
+  // Contexto precargado durante una importación masiva: evita leer la tabla
+  // completa de cambios y de requisitos por cada documento (O(n²) en bases grandes).
+  var importContext=null;
+  function reqKey(cedula,periodoId){return text(cedula)+"|"+text(periodoId);}
+  function buildImportContext(){
+    var current=outboxRepo(),registry=repositories();
+    var requirementsRepo=registry&&registry.get&&registry.get("requisitos");
+    if(!current||typeof current.pending!=="function"||!requirementsRepo||typeof requirementsRepo.list!=="function"){
+      return Promise.resolve(null);
+    }
+    return Promise.all([
+      current.pending("firebase",{includeLegacy:false}),
+      requirementsRepo.list({})
+    ]).then(function(values){
+      var context={pending:values[0]||[],requirements:Object.create(null)};
+      (values[1]||[]).forEach(function(row){
+        var key=reqKey(row.cedula,row.periodoId);
+        (context.requirements[key]=context.requirements[key]||[]).push(row);
+      });
+      return context;
+    }).catch(function(){return null;});
+  }
+  function contextPending(entity,id){
+    return importContext.pending.filter(function(row){
+      if(id.periodoId&&text(row.periodoId)!==id.periodoId)return false;
+      if(id.cedula&&text(row.cedula)!==id.cedula)return false;
+      var currentEntity=entityForChange(row);
+      return currentEntity===entity||currentEntity==="academico_completo";
+    });
+  }
+
   function pendingRows(entity,data){
+    if(importContext){return Promise.resolve(contextPending(entity,documentIdentity(entity,data)));}
     var current=outboxRepo();
     if(!current||typeof current.pending!=="function"){
       return Promise.reject(new Error("Repositorio cambios_pendientes no disponible."));
@@ -140,6 +172,12 @@ Función:
     }
     if(entity==="notas"){
       return directGet("notas_titulacion",id.localId);
+    }
+    if(entity==="requisitos"&&importContext){
+      var known=importContext.requirements[reqKey(id.cedula,id.periodoId)];
+      if(known&&known.length)return Promise.resolve(known[0]);
+      // Sin fila nueva: solo si hay cambios pendientes se consulta también la tabla antigua.
+      if(!contextPending(entity,id).length)return Promise.resolve(null);
     }
     if(entity==="requisitos"){
       var requirementsRepo=registry&&registry.get&&registry.get("requisitos");
@@ -218,6 +256,16 @@ Función:
   }
 
   function removeRequirements(periodoId,cedula,keepKeys){
+    if(importContext){
+      keepKeys=keepKeys||Object.create(null);
+      var key=reqKey(cedula,periodoId);
+      var rows=importContext.requirements[key]||[];
+      var drop=rows.filter(function(row){return !keepKeys[text(row.requisitoKey)];});
+      importContext.requirements[key]=rows.filter(function(row){return keepKeys[text(row.requisitoKey)];});
+      return Promise.all(drop.map(function(row){return removeOne("requisitos_estudiante",row.id);})).then(function(values){
+        return values.filter(Boolean).length;
+      });
+    }
     var registry=repositories();
     var requirementsRepo=registry&&registry.get&&registry.get("requisitos");
     if(!requirementsRepo||typeof requirementsRepo.list!=="function"){
@@ -323,6 +371,11 @@ Función:
         if(!rows.length){ return null; }
         return current.bulkPut(storeName,rows).then(function(saved){
           written+=Array.isArray(saved)?saved.length:rows.length;
+          if(importContext&&storeName==="requisitos_estudiante"){
+            var key=reqKey(id.cedula,id.periodoId),byKey=Object.create(null);
+            (importContext.requirements[key]||[]).concat(rows).forEach(function(row){byKey[text(row.requisitoKey)||text(row.id)]=row;});
+            importContext.requirements[key]=Object.keys(byKey).map(function(k){return byKey[k];});
+          }
         });
       });
     });
@@ -372,7 +425,7 @@ Función:
 
       // An offline snapshot can be older than the current local cache. Never
       // replace newer local rows (including with a historical logical deletion).
-      if(options&&options.fromBackup===true&&base){
+      if(options&&options.fromBackup===true&&base&&item.assumedStamp!==true){
         var localStamp=Date.parse(base._firebaseUpdatedAt||base.updatedAt||"");
         var incomingStamp=Date.parse(data.updatedAt||"");
         if(Number.isFinite(localStamp)&&Number.isFinite(incomingStamp)&&localStamp>incomingStamp){
@@ -798,7 +851,7 @@ Función:
           if(!converted.ok){skip(name,id,(converted.errors||[]).join(" ")||"No se pudo convertir.");return;}
         }
         if(fixed.fixes.length)repaired++;
-        var item={documentId:id,data:data};
+        var item={documentId:id,data:data,assumedStamp:fixed.fixes.indexOf("updatedAt")>=0};
         if(index[id]!==undefined){
           duplicates++;
           var previous=target[index[id]];
@@ -868,7 +921,7 @@ Función:
       var plan=inspectBackup(payload,{tolerant:tolerant}),processed=0;
       var summary={ok:true,operation:"import:backup",tolerant:tolerant,total:plan.total,counts:plan.counts,deleted:plan.deleted,downloaded:0,written:0,removed:0,conflicts:0,protectedPending:0,skippedNewer:0,rejected:0,externalReads:0,externalWrites:0,
         repaired:plan.repaired||0,duplicates:plan.duplicates||0,skippedCount:plan.skippedCount||0,skipped:(plan.skipped||[]).slice(),ignored:plan.ignored||[]};
-      var chain=Promise.resolve();
+      var chain=buildImportContext().then(function(context){importContext=context;});
       ALL_ENTITIES.forEach(function(entity){
         (plan.byEntity[entity]||[]).forEach(function(item){
           chain=chain.then(function(){
@@ -897,7 +950,7 @@ Función:
       return chain.then(function(){
         summary.complete=processed===plan.total&&summary.conflicts===0&&summary.protectedPending===0&&summary.skippedNewer===0&&summary.rejected===0;
         summary.finishedAt=now();return summary;
-      });
+      }).finally(function(){importContext=null;});
     });
   }
 
