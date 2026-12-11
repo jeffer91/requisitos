@@ -19,3 +19,14 @@ jobs:
           node-version: "22.12.0"
       - name: Leer Firebase y simular la descarga
         run: node scripts/diagnostico-firebase-real.js
+      - name: Preparar navegador
+        if: always()
+        run: |
+          npm install --no-save --no-audit --no-fund --ignore-scripts playwright@1.49.1
+          npx playwright install --with-deps chromium
+      - name: Probar el botón "Bajar de Firebase" en un navegador real
+        if: always()
+        run: |
+          python3 -m http.server 8765 >/tmp/http.log 2>&1 &
+          sleep 2
+          node scripts/e2e-bajar-firebase.mjs
